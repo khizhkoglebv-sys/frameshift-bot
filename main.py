@@ -93,6 +93,25 @@ async def show_main_menu(message: Message, user: Optional[dict] = None) -> None:
         await send_main_menu(message.chat.id, user)
 
 
+def result_buttons_kb(token: str) -> InlineKeyboardMarkup:
+    """Кнопки под сгенерированным фото."""
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Всё отлично", callback_data=f"done:{token}"),
+        InlineKeyboardButton(text="🔧 Отправить на доработку", callback_data=f"refine:{token}"),
+    ]])
+
+
+def gender_kb(token: str) -> InlineKeyboardMarkup:
+    """Выбор пола для точной подгонки черт лица при доработке."""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="👨 Мужской", callback_data=f"gender:male:{token}"),
+            InlineKeyboardButton(text="👩 Женский", callback_data=f"gender:female:{token}"),
+        ],
+        [InlineKeyboardButton(text="↩️ Отмена", callback_data=f"refine_cancel:{token}")],
+    ])
+
+
 async def download_file_bytes(file_id: str) -> bytes:
     file = await bot.get_file(file_id)
     buffer = await bot.download_file(file.file_path)
@@ -392,12 +411,7 @@ async def got_reference(message: Message, state: FSMContext):
         sent = await message.answer_document(
             BufferedInputFile(result, filename="result.png"),
             caption="✅ Готово!",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="✅ Всё отлично", callback_data=f"done:{token}"),
-                InlineKeyboardButton(
-                    text="🔧 Отправить на доработку", callback_data=f"refine:{token}"
-                ),
-            ]]),
+            reply_markup=result_buttons_kb(token),
         )
         generated_doc_file_id = sent.document.file_id
     except Exception as exc:
@@ -446,7 +460,8 @@ async def on_done(cb: CallbackQuery, state: FSMContext):
 @router.callback_query(F.data.startswith("refine:"))
 async def on_refine(cb: CallbackQuery, state: FSMContext):
     data = await state.get_data()
-    if data.get("token") != cb.data.split(":", 1)[1]:
+    token = cb.data.split(":", 1)[1]
+    if data.get("token") != token:
         await cb.answer("Этот результат устарел.", show_alert=True)
         try:
             await cb.message.edit_reply_markup(reply_markup=None)
@@ -457,7 +472,34 @@ async def on_refine(cb: CallbackQuery, state: FSMContext):
     if data.get("refined"):
         await cb.answer("Доработка уже использована для этого фото.", show_alert=True)
         return
-    await state.update_data(refined=True)
+    await cb.answer()
+    # Сначала — выбор пола для точной подгонки черт лица
+    try:
+        await cb.message.edit_reply_markup(reply_markup=gender_kb(token))
+    except Exception:
+        pass
+
+
+@router.callback_query(F.data.startswith("gender:"))
+async def on_gender_chosen(cb: CallbackQuery, state: FSMContext):
+    parts = cb.data.split(":")
+    if len(parts) != 3 or parts[1] not in ("male", "female"):
+        await cb.answer()
+        return
+    gender, token = parts[1], parts[2]
+    data = await state.get_data()
+    if data.get("token") != token:
+        await cb.answer("Этот результат устарел.", show_alert=True)
+        try:
+            await cb.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        return
+    if data.get("refined"):
+        await cb.answer("Доработка уже использована для этого фото.", show_alert=True)
+        return
+    # Пол выбран: кнопки убираем, доработку фиксируем (строго 1 раз, без списания попытки)
+    await state.update_data(refined=True, gender=gender)
     await cb.answer()
     try:
         await cb.message.edit_reply_markup(reply_markup=None)
@@ -468,7 +510,7 @@ async def on_refine(cb: CallbackQuery, state: FSMContext):
     try:
         user_bytes = await download_file_bytes(data.get("user_photo_file_id"))
         gen_bytes = await download_file_bytes(data.get("generated_doc_file_id"))
-        refined_bytes = await refine_face(user_bytes, gen_bytes)
+        refined_bytes = await refine_face(user_bytes, gen_bytes, gender=gender)
         await cb.message.answer_document(
             BufferedInputFile(refined_bytes, filename="result_refined.png"),
             caption="✅ Результат доработки",
@@ -484,6 +526,28 @@ async def on_refine(cb: CallbackQuery, state: FSMContext):
         )
     await state.clear()
     await show_main_menu(cb.message)
+
+
+@router.callback_query(F.data.startswith("refine_cancel:"))
+async def refine_cancel(cb: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    token = cb.data.split(":", 1)[1]
+    if data.get("token") != token:
+        await cb.answer("Этот результат устарел.", show_alert=True)
+        try:
+            await cb.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        return
+    if data.get("refined"):
+        await cb.answer("Доработка уже использована для этого фото.", show_alert=True)
+        return
+    await cb.answer()
+    # Возвращаем исходные кнопки под фото
+    try:
+        await cb.message.edit_reply_markup(reply_markup=result_buttons_kb(token))
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------------

@@ -4,7 +4,7 @@
 переписать только этот файл, сохранив публичный интерфейс:
 
     generate_first_pass(user_photo_bytes, ref_photo_bytes, resolution) -> bytes
-    refine_face(user_photo_bytes, generated_photo_bytes) -> bytes
+    refine_face(user_photo_bytes, generated_photo_bytes, gender="male") -> bytes
     get_site_balance() -> str
 """
 import asyncio
@@ -40,10 +40,13 @@ ASPECT_RATIOS = {
 PROMPT = (
     "Replace the person in the second image with the exact person from the first image. "
     "Strictly preserve every microscopic facial detail from the first image: exact eye color, "
-    "iris pattern, eye shape, eyebrows, nose, lips, moles, skin texture, hairstyle, and natural "
-    "skin tone across the face, neck, and visible hands. Keep the exact pose, outfit, framing, "
-    "studio lighting, shadows, and background from the second image. Photorealistic studio "
-    "photograph, sharp focus on the eyes, natural pores, no plastic smoothing."
+    "iris pattern, eye shape, eyebrows, nose, lips, moles, skin texture, and hairstyle. "
+    "Crucially, match the exact natural skin tone and complexion of the person from the first "
+    "image across the ENTIRE body — including face, neck, shoulders, chest, arms, hands, and "
+    "legs — completely replacing any tan or skin color of the person in the second image while "
+    "preserving realistic studio lighting, shadows, and muscle definition. Keep the exact pose, "
+    "outfit, framing, and background from the second image. Photorealistic studio photograph, "
+    "sharp focus on the eyes, natural skin pores, no plastic smoothing."
 )
 
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
@@ -214,8 +217,15 @@ async def generate_first_pass(
     return await _submit_and_fetch(form, NETWORK_FIRST_PASS)
 
 
-async def refine_face(user_photo_bytes: bytes, generated_photo_bytes: bytes) -> bytes:
-    """Доработка лица (easel-faceswap) с сохранением волос и света первого шага."""
+async def refine_face(
+    user_photo_bytes: bytes, generated_photo_bytes: bytes, gender: str = "male"
+) -> bytes:
+    """Доработка лица (easel-faceswap) с сохранением волос и света первого шага.
+
+    gender: "male" или "female" — точная подгонка черт лица (поле gender_0).
+    """
+    if gender not in ("male", "female"):
+        gender = "male"
     form = aiohttp.FormData()
     form.add_field(
         "face_image_0", user_photo_bytes, filename="user.jpg", content_type="image/jpeg"
@@ -226,6 +236,7 @@ async def refine_face(user_photo_bytes: bytes, generated_photo_bytes: bytes) -> 
     form.add_field("workflow_type", "target_hair")
     form.add_field("upscale", "true")
     form.add_field("detailer", "false")
+    form.add_field("gender_0", gender)
     return await _submit_and_fetch(form, NETWORK_REFINE)
 
 
