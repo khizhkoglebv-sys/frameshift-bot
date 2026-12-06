@@ -10,6 +10,7 @@
 import asyncio
 import io
 import json
+import logging
 import time
 from typing import Any, Optional
 
@@ -144,15 +145,16 @@ async def _poll_request(session: aiohttp.ClientSession, request_id: str) -> Opti
     if response.status >= 400:
         return None
     try:
-        payload = json.loads(body)
+        data = json.loads(body)
     except json.JSONDecodeError:
         return None
 
-    status = str(payload.get("status", "")).lower() if isinstance(payload, dict) else ""
+    status = str(data.get("status", "")).lower() if isinstance(data, dict) else ""
     if status in ("error", "failed", "fail", "canceled", "cancelled", "rejected"):
+        logging.error(f"GenAPI error payload: {data}")
         raise RuntimeError(f"GenAPI: задача завершилась с ошибкой (status={status})")
     if status in ("success", "done", "completed", "succeeded", "ready"):
-        image_url = _find_image_url(payload)
+        image_url = _find_image_url(data)
         if not image_url:
             raise RuntimeError("GenAPI: задача завершена, но URL изображения не найден")
         return image_url
@@ -217,26 +219,45 @@ async def generate_first_pass(
     return await _submit_and_fetch(form, NETWORK_FIRST_PASS)
 
 
+def _prepare_face_jpeg(photo_bytes: bytes) -> bytes:
+    """Готовит изображение для easel-faceswap: RGB без альфы, ≤1536 px, JPEG q=95."""
+    with Image.open(io.BytesIO(photo_bytes)) as image:
+        image = image.convert("RGB")
+        width, height = image.size
+        long_side = max(width, height)
+        if long_side > 1536:
+            scale = 1536 / long_side
+            new_size = (max(1, round(width * scale)), max(1, round(height * scale)))
+            image = image.resize(new_size, Image.Resampling.LANCZOS)
+        buffer = io.BytesIO()
+        image.save(buffer, format="JPEG", quality=95)
+    return buffer.getvalue()
+
+
 async def refine_face(
     user_photo_bytes: bytes, generated_photo_bytes: bytes, gender: str = "male"
 ) -> bytes:
     """Доработка лица (easel-faceswap) с сохранением волос и света первого шага.
 
     gender: "male" или "female" — точная подгонка черт лица (поле gender_0).
+    Оба изображения конвертируются в RGB-JPEG (quality=95) с уменьшением
+    длинной стороны до 1536 px, чтобы не переполнять память на стороне API.
     """
     if gender not in ("male", "female"):
         gender = "male"
+    user_jpeg = _prepare_face_jpeg(user_photo_bytes)
+    target_jpeg = _prepare_face_jpeg(generated_photo_bytes)
     form = aiohttp.FormData()
     form.add_field(
-        "face_image_0", user_photo_bytes, filename="user.jpg", content_type="image/jpeg"
+        "face_image_0", user_jpeg, filename="user.jpg", content_type="image/jpeg"
     )
     form.add_field(
-        "target_image", generated_photo_bytes, filename="generated.png", content_type="image/png"
+        "target_image", target_jpeg, filename="target.jpg", content_type="image/jpeg"
     )
-    form.add_field("workflow_type", "target_hair")
-    form.add_field("upscale", "true")
-    form.add_field("detailer", "false")
     form.add_field("gender_0", gender)
+    form.add_field("workflow_type", "target_hair")
+    form.add_field("upscale", "false")
+    form.add_field("detailer", "false")
     return await _submit_and_fetch(form, NETWORK_REFINE)
 
 
